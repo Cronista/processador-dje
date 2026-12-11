@@ -121,8 +121,9 @@ e o insere entre `⟪ ⟫`; senão, marca `⟦trecho ilegível⟧`.
 - `sistema/tests/testar_exemplos.py`: 20/20 verificações corretas com OCR (Python 3.14, PyMuPDF 2.1), incluindo a
   estabilidade da folha de outubro (páginas em `sistema/exemplos_apostilas/estabilidade/`).
 - Período do DO (11/12/2026): datas digitadas no menu lateral; Abas 1, 4 e 5 leem DO + Acervo pelo período
-  (decisão do usuário: todas as rotinas). Gerados: estabilidade de NOVEMBRO 2026 (10/10 a 09/11, 5 casos) e
-  DEZEMBRO 2026 (10/11 a 09/12; DJEs até 07/12, 4 casos).
+  (decisão do usuário: todas as rotinas). Gerados: estabilidade de NOVEMBRO 2026 (13/10 a 09/11, 5 casos) e
+  DEZEMBRO 2026 (10/11 a 08/12; 08/12 foi feriado, então o último DJE é 07/12; 4 casos). O corte
+  muda de mês para mês (feriados): por isso as datas são digitadas, sem regra automática.
 - OCR: o onnxruntime não tem versão para o **Python 3.15**. O `Iniciar.bat` cria o `venv` com o 3.14 ou o
   3.13 quando instalados (`py -3.14`); com o 3.15 o app funciona, mas sem OCR.
 - Organização (17/11/2026): código em `sistema/`; arquivos gerados em `Resultados/<AAAA-MM MÊS>/`, com a
