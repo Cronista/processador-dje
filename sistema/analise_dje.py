@@ -81,6 +81,19 @@ CONTA, NAO_CONTA, VERIFICAR = "CONTA", "NÃO CONTA", "VERIFICAR"
 def listar_pdfs(pasta):
     return [f for f in sorted(os.listdir(pasta)) if f.lower().endswith(".pdf")]
 
+def listar_pdfs_do_periodo(pastas, inicio, fim):
+    """Caminhos dos DJEs cujo nome começa por uma data (AAAAMMDD) entre inicio e fim, inclusive, procurados nas
+    pastas na ordem dada (ex.: DO e Acervo). O mesmo arquivo em duas pastas é lido uma vez só (vale a primeira)."""
+    encontrados = {}
+    for pasta in pastas:
+        if not pasta or not os.path.isdir(pasta):
+            continue
+        for arquivo in listar_pdfs(pasta):
+            data = _data_do_arquivo(arquivo)
+            if data and inicio <= data <= fim and arquivo not in encontrados:
+                encontrados[arquivo] = os.path.join(pasta, arquivo)
+    return [encontrados[a] for a in sorted(encontrados)]
+
 def _trechos_desenhados(pagina):
     """Retângulos das linhas de texto que o PDF desenhou como contorno, sem texto extraível."""
     # Letra desenhada: forma preenchida, curva e pequena (exclui as linhas que separam as seções)
@@ -526,22 +539,30 @@ class Nomeacao:
 def _titulo(ato):
     return next((linha.strip() for linha in ato.texto.split("\n") if linha.strip()), "")
 
-def analisar_saidas_da_folha(pasta, progresso=None):
+def _caminhos(pasta_ou_caminhos):
+    """Aceita uma pasta (todos os PDFs dela) ou uma lista de caminhos de PDF."""
+    if isinstance(pasta_ou_caminhos, str):
+        return [os.path.join(pasta_ou_caminhos, f) for f in listar_pdfs(pasta_ou_caminhos)]
+    return list(pasta_ou_caminhos)
+
+def analisar_saidas_da_folha(pasta_ou_caminhos, progresso=None):
     """Procura exonerações/dispensas de cargo ou função (CAI, DAI, DAS) de servidores sem vínculo efetivo.
 
-    A renomeação é procurada nas portarias do mesmo DJE e dos DJEs posteriores da pasta.
+    Recebe uma pasta ou a lista de DJEs do período. A renomeação é procurada nas portarias do mesmo DJE
+    e dos DJEs posteriores da lista.
     Retorna (lista de registros, lista de erros por arquivo).
     """
-    arquivos = listar_pdfs(pasta)
+    caminhos = _caminhos(pasta_ou_caminhos)
     documentos, erros = [], []
-    for i, arquivo in enumerate(arquivos):
+    for i, caminho in enumerate(caminhos):
+        arquivo = os.path.basename(caminho)
         try:
-            atos, inicios = dividir_em_atos(ler_paginas_pdf(os.path.join(pasta, arquivo)))
+            atos, inicios = dividir_em_atos(ler_paginas_pdf(caminho))
             documentos.append((arquivo, _data_do_arquivo(arquivo), atos, inicios))
         except Exception as e:
             erros.append(f"Erro ao processar {arquivo}: {e}")
         if progresso:
-            progresso((i + 1) / len(arquivos))
+            progresso((i + 1) / len(caminhos))
 
     # Todas as nomeações/designações do período, para descobrir quem foi renomeado
     nomeacoes = []
@@ -626,4 +647,69 @@ def analisar_saidas_da_folha(pasta, progresso=None):
                     registro.update(situacao=SAIU, motivo="nenhuma renomeação encontrada no período")
                 registros.append(registro)
 
+    return registros, erros
+
+# ==========================================
+# ESTABILIDADE PROVISÓRIA (RELATÓRIO DA FOLHA)
+# ==========================================
+
+# Matrícula escrita em qualquer ponto do ato (usada quando o ato não tem "Exonerar FULANO, ..., matrícula")
+MATRICULA_NO_ATO = re.compile(r'(?i:matr[íi]cula|mat\.)\s*(?:funcional\s*)?n?[º°o.]*\s*(\d[\d./\-]*\d)')
+
+def matricula_para_planilha(matricula):
+    """Só dígitos vira número (como no modelo da folha); senão fica o texto (ex.: 01/32529)."""
+    return int(matricula) if matricula.isdigit() else matricula
+
+def analisar_estabilidade(pasta_ou_caminhos, progresso=None):
+    """Exonerações/dispensas que mencionam estabilidade provisória, de qualquer vínculo (efetivo ou comissionado).
+
+    Uma linha por servidor. Quando o ato exonera mais de um servidor e a menção não está no artigo de nenhum
+    deles, todos entram com OBS para conferência; se está no artigo de alguns, só esses entram.
+    Retorna (lista de registros, lista de erros por arquivo).
+    """
+    caminhos = _caminhos(pasta_ou_caminhos)
+    registros, erros = [], []
+    for i, caminho in enumerate(caminhos):
+        arquivo = os.path.basename(caminho)
+        data = _data_do_arquivo(arquivo)
+        try:
+            atos, inicios = dividir_em_atos(ler_paginas_pdf(caminho))
+        except Exception as e:
+            erros.append(f"Erro ao processar {arquivo}: {e}")
+            atos = []
+        for ato in atos:
+            if ato.tipo != "portaria" or not ESTABILIDADE_PROVISORIA.search(ato.texto):
+                continue
+            base = {"data": data, "arquivo": arquivo, "portaria": _titulo(ato)}
+            exoneracoes = list(EXONERACAO.finditer(ato.texto))
+
+            if not exoneracoes:
+                matriculas = list(dict.fromkeys(MATRICULA_NO_ATO.findall(ato.texto)))
+                registros.append({**base, "pagina": numero_da_pagina(inicios, ato.inicio), "servidor": "",
+                                  "matricula": ", ".join(matriculas),
+                                  "obs": "conferir: o ato menciona estabilidade provisória, mas a exoneração "
+                                         "não foi identificada (relação de servidores?)"})
+                continue
+
+            artigos = []
+            for j, m in enumerate(exoneracoes):
+                fim = exoneracoes[j + 1].start() if j + 1 < len(exoneracoes) else len(ato.texto)
+                artigo = ato.texto[m.end():min(fim, m.end() + 700)]
+                corte = FIM_DO_ARTIGO.search(artigo)
+                artigos.append((m, artigo[:corte.start()] if corte else artigo))
+
+            com_mencao = [(m, art) for m, art in artigos if ESTABILIDADE_PROVISORIA.search(art)]
+            if com_mencao or len(artigos) == 1:
+                selecionados, obs = (com_mencao or artigos), ""
+            else:
+                selecionados, obs = artigos, "conferir: o ato exonera mais de um servidor e a menção não está no artigo de nenhum"
+
+            for m, artigo in selecionados:
+                vm = VINCULO_E_MATRICULA.match(artigo)
+                registros.append({**base, "pagina": numero_da_pagina(inicios, ato.inicio + m.start()),
+                                  "servidor": re.sub(r'\s+', ' ', m.group("nome")).strip(),
+                                  "matricula": vm.group("matricula") if vm else "",
+                                  "obs": obs or ("" if vm else "conferir: matrícula não identificada")})
+        if progresso:
+            progresso((i + 1) / len(caminhos))
     return registros, erros

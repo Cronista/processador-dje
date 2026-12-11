@@ -5,14 +5,14 @@ import os
 import re
 import shutil
 import numbers
-from datetime import datetime
-from openpyxl import load_workbook
+from datetime import date, datetime
+from openpyxl import Workbook, load_workbook
 from openpyxl.styles import PatternFill, Border, Side, Alignment, Font
 
 from analise_dje import (
     TERMOS_CARGOS, TERMOS_ACAO, TERMO_MATRICULA, CONTA, NAO_CONTA, VERIFICAR, SAIU, NAO_SAIU,
-    listar_pdfs, ler_paginas_pdf, dividir_em_atos, analisar_documento, BuscaPortarias,
-    analisar_saidas_da_folha, formatar
+    listar_pdfs, listar_pdfs_do_periodo, ler_paginas_pdf, dividir_em_atos, analisar_documento, BuscaPortarias,
+    analisar_saidas_da_folha, analisar_estabilidade, matricula_para_planilha, formatar
 )
 
 # ==========================================
@@ -144,28 +144,27 @@ def estilizar_planilha(arquivo):
 # FUNÇÕES DE PROCESSAMENTO
 # ==========================================
 
-def gerar_indice_excel(pasta_diarios, pasta_acervo, arquivo_saida):
-    """Retorna (índice ou None, detalhes por ato, mensagem, lista de erros por arquivo).
+def gerar_indice_excel(caminhos_pdf, pastas_busca, arquivo_saida):
+    """caminhos_pdf: DJEs do período da competência (pastas DO e Acervo).
+
+    Retorna (índice ou None, detalhes por ato, mensagem, lista de erros por arquivo).
 
     Uma página entra no índice quando tem portaria de cargo/função ou apostila (ou "tornar sem efeito")
     com efeito financeiro. Apostilas que não puderam ser confirmadas também entram, marcadas em
     "PÁGINAS A VERIFICAR" e explicadas na aba "Detalhes" da planilha.
     """
-    if not os.path.exists(pasta_diarios):
-        return None, None, f"A pasta '{pasta_diarios}' não existe.", []
+    if not caminhos_pdf:
+        return None, None, "Nenhum DJE do período foi encontrado nas pastas DO e Acervo.", []
 
-    arquivos_pdf = listar_pdfs(pasta_diarios)
-    if not arquivos_pdf:
-        return None, None, "Nenhum PDF encontrado na pasta de íntegras.", []
-
-    # As portarias citadas pelas apostilas são procuradas nos DJEs da própria pasta e no acervo
-    busca = BuscaPortarias([pasta_diarios, pasta_acervo])
+    # As portarias citadas pelas apostilas são procuradas em todos os DJEs das pastas DO e Acervo
+    busca = BuscaPortarias(pastas_busca)
     resultados = []
     detalhes = []
     erros = []
     barra_progresso = st.progress(0)
 
-    for i, arquivo in enumerate(arquivos_pdf):
+    for i, caminho in enumerate(caminhos_pdf):
+        arquivo = os.path.basename(caminho)
         data_str = arquivo[:8]
         if data_str.isdigit():
             data_formatada = f"{data_str[6:8]}/{data_str[4:6]}/{data_str[:4]}"
@@ -173,7 +172,7 @@ def gerar_indice_excel(pasta_diarios, pasta_acervo, arquivo_saida):
             data_formatada = "Data Inválida"
 
         try:
-            contadas, a_verificar, detalhes_do_dia = analisar_documento(os.path.join(pasta_diarios, arquivo), busca)
+            contadas, a_verificar, detalhes_do_dia = analisar_documento(caminho, busca)
             paginas_do_dia = contadas | a_verificar
 
             if paginas_do_dia:
@@ -200,7 +199,7 @@ def gerar_indice_excel(pasta_diarios, pasta_acervo, arquivo_saida):
         except Exception as e:
             erros.append(f"Erro ao processar {arquivo}: {e}")
 
-        barra_progresso.progress((i + 1) / len(arquivos_pdf))
+        barra_progresso.progress((i + 1) / len(caminhos_pdf))
 
     if not resultados:
         return None, None, "Nenhuma ocorrência encontrada nos PDFs.", erros
@@ -214,11 +213,11 @@ def gerar_indice_excel(pasta_diarios, pasta_acervo, arquivo_saida):
     estilizar_planilha(arquivo_saida)
     return df, df_detalhes, "Sucesso", erros
 
-def apagar_pasta_separados(diretorio_destino, diretorio_integra):
+def apagar_pasta_separados(diretorio_destino, *pastas_de_diarios):
     """Apaga a pasta dos PDFs separados inteira. Retorna (quantidade de arquivos apagados, erro)."""
     destino = os.path.realpath(diretorio_destino)
     protegidas = [os.path.realpath(p) for p in (BASE_DIR, os.path.dirname(os.path.abspath(__file__)), PASTA_RESULTADOS,
-                                                 diretorio_integra, os.path.expanduser("~"))]
+                                                 os.path.expanduser("~"), *pastas_de_diarios) if p]
     # Nunca apaga a raiz do disco, a pasta do sistema, a dos PDFs na íntegra ou uma pasta que contenha alguma delas
     if os.path.dirname(destino) == destino or any(p == destino or p.startswith(destino + os.sep) for p in protegidas):
         return 0, (f"Por segurança, a pasta '{diretorio_destino}' não pode ser apagada (é a pasta do sistema, a dos PDFs "
@@ -237,9 +236,11 @@ def apagar_pasta_separados(diretorio_destino, diretorio_integra):
     shutil.rmtree(lixo, ignore_errors=True)
     return total, None
 
-def separar_pdfs(caminho_planilha, diretorio_integra, diretorio_destino, sobrescrever=False):
+def separar_pdfs(caminho_planilha, diretorio_integra, diretorio_destino, sobrescrever=False, diretorio_acervo=None):
     """Separa as páginas da planilha em <destino>/<DD MÊS>/<NN>.pdf.
 
+    O DJE de cada data é procurado na pasta dos PDFs na íntegra e, se não estiver lá, no Acervo
+    (para separar uma planilha de competência passada).
     Com sobrescrever=True, a pasta de destino é apagada inteira antes, para que fiquem só as páginas da planilha.
     """
     df, erro = ler_planilha_indice(caminho_planilha)
@@ -249,11 +250,16 @@ def separar_pdfs(caminho_planilha, diretorio_integra, diretorio_destino, sobresc
     if not os.path.exists(diretorio_integra):
         return False, [f"Diretório de PDFs na íntegra não encontrado: {diretorio_integra}"]
 
-    pdfs_integra = listar_pdfs(diretorio_integra)
+    # Primeiro arquivo de cada nome: o da pasta DO vale sobre o do Acervo
+    pdfs_integra = {}
+    for pasta in (diretorio_integra, diretorio_acervo):
+        if pasta and os.path.isdir(pasta):
+            for f in listar_pdfs(pasta):
+                pdfs_integra.setdefault(f, os.path.join(pasta, f))
     logs = []
 
     if sobrescrever:
-        apagados, erro = apagar_pasta_separados(diretorio_destino, diretorio_integra)
+        apagados, erro = apagar_pasta_separados(diretorio_destino, diretorio_integra, diretorio_acervo)
         if erro:
             return False, [erro]
         logs.append(f"Pasta '{diretorio_destino}' apagada antes da separação ({apagados} arquivo(s) removido(s)).")
@@ -271,16 +277,17 @@ def separar_pdfs(caminho_planilha, diretorio_integra, diretorio_destino, sobresc
         nome_pasta_dia = f"{data.day:02d} {MESES_EXTENSO[data.month]}"
         prefixo_data = data.strftime("%Y%m%d")
 
-        pdf_principal = next((f for f in pdfs_integra if f.startswith(prefixo_data)), None)
+        pdf_principal = next((f for f in sorted(pdfs_integra) if f.startswith(prefixo_data)), None)
         if not pdf_principal:
-            logs.append(f"Aviso: PDF na íntegra com prefixo {prefixo_data} não foi encontrado em {diretorio_integra}.")
+            logs.append(f"Aviso: PDF na íntegra com prefixo {prefixo_data} não foi encontrado em {diretorio_integra} "
+                        "nem no Acervo.")
             continue
 
         caminho_pasta_dia = os.path.join(diretorio_destino, nome_pasta_dia)
         os.makedirs(caminho_pasta_dia, exist_ok=True)
 
         try:
-            with fitz.open(os.path.join(diretorio_integra, pdf_principal)) as doc:
+            with fitz.open(pdfs_integra[pdf_principal]) as doc:
                 for num_pagina in lista_paginas:
                     idx_pagina = num_pagina - 1
                     if not 0 <= idx_pagina < len(doc):
@@ -344,23 +351,20 @@ def distribuir_paginas(caminho_planilha, nomes_equipe):
 
     return texto_saida, total_paginas
 
-def extrair_texto_portarias(pasta_diarios, arquivo_saida_txt):
-    """Retorna (quantidade de portarias, mensagem, lista de erros por arquivo)."""
-    if not os.path.exists(pasta_diarios):
-        return 0, f"A pasta '{pasta_diarios}' não existe.", []
-
-    arquivos_pdf = listar_pdfs(pasta_diarios)
-    if not arquivos_pdf:
-        return 0, "Nenhum PDF na íntegra encontrado.", []
+def extrair_texto_portarias(caminhos_pdf, arquivo_saida_txt):
+    """caminhos_pdf: DJEs do período da competência. Retorna (quantidade de portarias, mensagem, lista de erros)."""
+    if not caminhos_pdf:
+        return 0, "Nenhum DJE do período foi encontrado nas pastas DO e Acervo.", []
 
     contador_total = 0
     erros = []
     barra_progresso = st.progress(0)
 
     with open(arquivo_saida_txt, 'w', encoding='utf-8') as arquivo_txt:
-        for i, arquivo in enumerate(arquivos_pdf):
+        for i, caminho in enumerate(caminhos_pdf):
+            arquivo = os.path.basename(caminho)
             try:
-                atos, _ = dividir_em_atos(ler_paginas_pdf(os.path.join(pasta_diarios, arquivo)))
+                atos, _ = dividir_em_atos(ler_paginas_pdf(caminho))
                 for ato in atos:
                     if ato.tipo != "portaria":
                         continue
@@ -372,21 +376,45 @@ def extrair_texto_portarias(pasta_diarios, arquivo_saida_txt):
             except Exception as e:
                 erros.append(f"Erro ao processar {arquivo}: {e}")
 
-            barra_progresso.progress((i + 1) / len(arquivos_pdf))
+            barra_progresso.progress((i + 1) / len(caminhos_pdf))
 
     return contador_total, "Sucesso", erros
 
-def gerar_saidas_da_folha(pasta_diarios, caminho_base):
-    """caminho_base: caminho dos arquivos gerados, sem extensão (recebem .xlsx e .txt).
+def gerar_estabilidade(caminhos_pdf, caminho_xlsx):
+    """Relatório de estabilidade provisória no formato da folha (modelo "D.O. ESTABILIDADE FOLHA <MÊS> <ANO>.xlsx"):
+    matrícula(s), D.O. (data do DJE), verificado em (data da geração) e OBS. Gera o arquivo mesmo sem casos.
+
+    Retorna (registros, lista de erros por arquivo)."""
+    registros, erros = analisar_estabilidade(caminhos_pdf)
+    registros.sort(key=lambda r: (r["data"] or date.min, r["pagina"]))
+    hoje = datetime.combine(date.today(), datetime.min.time())
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Planilha1"
+    ws.append(["matrícula(s)", "D.O.", "verificado em ", "OBS"])
+    ws["B1"].number_format = "d/m;@"
+    for r in registros:
+        data_do = datetime.combine(r["data"], datetime.min.time()) if r["data"] else r["arquivo"]
+        obs = r["obs"] or ("" if r["matricula"] else f"conferir: {r['servidor']}")
+        ws.append([matricula_para_planilha(r["matricula"]), data_do, hoje, obs])
+        for celula in (ws.cell(ws.max_row, 2), ws.cell(ws.max_row, 3)):
+            celula.number_format = "d-mmm"
+    for coluna, largura in {"A": 13.7, "B": 10.7, "C": 13.7, "D": 11.0, "E": 9.6}.items():
+        ws.column_dimensions[coluna].width = largura
+    wb.save(caminho_xlsx)
+    return registros, erros
+
+def gerar_saidas_da_folha(caminhos_pdf, caminho_base):
+    """caminhos_pdf: DJEs do período da competência. caminho_base: caminho dos arquivos gerados, sem extensão
+    (recebem .xlsx e .txt).
 
     Retorna (DataFrame ou None, caminho do Excel, caminho do TXT, mensagem, lista de erros por arquivo)."""
-    if not os.path.exists(pasta_diarios):
-        return None, None, None, f"A pasta '{pasta_diarios}' não existe.", []
-    if not listar_pdfs(pasta_diarios):
-        return None, None, None, "Nenhum PDF na íntegra encontrado.", []
+    if not caminhos_pdf:
+        return None, None, None, "Nenhum DJE do período foi encontrado nas pastas DO e Acervo.", []
 
     barra_progresso = st.progress(0)
-    registros, erros = analisar_saidas_da_folha(pasta_diarios, barra_progresso.progress)
+    registros, erros = analisar_saidas_da_folha(caminhos_pdf, barra_progresso.progress)
     if not registros:
         return None, None, None, "Nenhuma exoneração de comissionado ou requisitado (CAI, DAI, DAS) foi encontrada.", erros
 
@@ -454,6 +482,14 @@ with st.sidebar:
         competencia = None
         st.warning("Selecione o mês do DO para gerar arquivos nas Abas 1, 4 e 5.")
 
+    # Período do DO: as Abas 1, 4 e 5 leem os DJEs com data entre essas duas, nas pastas DO e Acervo.
+    # Sem valor sugerido: as datas são digitadas a cada uso (decisão do usuário, 11/12/2026).
+    st.markdown("**Período do DO** (data dos DJEs, obrigatório)")
+    col_ini, col_fim = st.columns(2)
+    inicio_periodo = col_ini.date_input("De", value=None, format="DD/MM/YYYY", key="inicio_periodo")
+    fim_periodo = col_fim.date_input("Até", value=None, format="DD/MM/YYYY", key="fim_periodo")
+    area_periodo = st.container()  # preenchida depois que as pastas são lidas
+
     st.divider()
     st.header("⚙️ Configurações de Diretórios")
     diretorio_integra = resolver_caminho(st.text_input("Pasta dos PDFs na Íntegra", value="./DO"))
@@ -461,9 +497,28 @@ with st.sidebar:
     diretorio_acervo = resolver_caminho(st.text_input(
         "Pasta do Acervo (DJEs anteriores)",
         value="./Acervo",
-        help="DJEs de datas anteriores, com o mesmo padrão de nome (AAAAMMDD...). Usado para consultar a "
-             "portaria original citada em apostilas quando ela não está na pasta dos PDFs na Íntegra."
+        help="DJEs de datas anteriores, com o mesmo padrão de nome (AAAAMMDD...). Os DJEs do período escolhido "
+             "são procurados aqui e na pasta dos PDFs na Íntegra; também é usado para consultar a portaria original "
+             "citada em apostilas."
     ))
+
+    caminhos_periodo = []
+    with area_periodo:
+        if inicio_periodo is None or fim_periodo is None:
+            st.warning("Informe as datas inicial e final dos DJEs do DO.")
+        elif inicio_periodo > fim_periodo:
+            st.error("A data inicial é posterior à final.")
+        else:
+            caminhos_periodo = listar_pdfs_do_periodo([diretorio_integra, diretorio_acervo], inicio_periodo, fim_periodo)
+            no_do = sum(os.path.realpath(os.path.dirname(c)) == os.path.realpath(diretorio_integra) for c in caminhos_periodo)
+            if caminhos_periodo:
+                dia = lambda c: datetime.strptime(os.path.basename(c)[:8], "%Y%m%d").strftime("%d/%m/%Y")
+                st.caption(f"{len(caminhos_periodo)} DJE(s) no período ({no_do} na pasta DO, "
+                           f"{len(caminhos_periodo) - no_do} no Acervo): o primeiro é de {dia(caminhos_periodo[0])} "
+                           f"e o último de {dia(caminhos_periodo[-1])}.")
+            else:
+                st.error("Nenhum DJE desse período nas pastas DO e Acervo.")
+    pronto = competencia_ok and bool(caminhos_periodo)
 
     st.divider()
     st.header("🗂️ Padrão de Nomenclatura")
@@ -471,11 +526,14 @@ with st.sidebar:
     txt_base = st.text_input("Nome Base do TXT", value="Portarias_requisitados.txt")
     saidas_base = st.text_input("Nome Base das Saídas da Folha", value="Saidas_da_folha",
                                 help="Usado na planilha (.xlsx) e no texto (.txt) gerados na Aba 5.")
+    estabilidade_base = st.text_input("Nome Base da Estabilidade", value="D.O. ESTABILIDADE FOLHA.xlsx",
+                                      help="Relatório de estabilidade provisória gerado na Aba 5.")
 
     # Seletor da planilha usada nas Abas 2 e 3: lista os arquivos da pasta, então sobrevive a recarregar a página
     # e permite usar uma planilha antiga ou corrigida à mão no Excel.
-    # As planilhas da Aba 5 não são índices de páginas e ficam fora da lista
-    planilhas_disponiveis = listar_planilhas(prefixos_ignorados=[saidas_base] if saidas_base.strip() else [])
+    # As planilhas da Aba 5 (saídas e estabilidade) não são índices de páginas e ficam fora da lista
+    ignorar = [p for p in (saidas_base.strip(), os.path.splitext(estabilidade_base.strip())[0], "D.O. ESTABILIDADE") if p]
+    planilhas_disponiveis = listar_planilhas(prefixos_ignorados=ignorar)
     if planilhas_disponiveis:
         if st.session_state.get('planilha_ativa') not in planilhas_disponiveis:
             st.session_state.planilha_ativa = planilhas_disponiveis[0]
@@ -503,7 +561,7 @@ tab1, tab2, tab3, tab4, tab5 = st.tabs([
     "✂️ 2. Separação de Páginas",
     "👥 3. Distribuição",
     "📝 4. Extração de Texto (Requisitados)",
-    "🚪 5. Saídas da Folha (Comissionados)"
+    "🚪 5. Saídas da Folha e Estabilidade"
 ])
 
 with tab1:
@@ -516,14 +574,15 @@ with tab1:
     if not os.path.isdir(diretorio_acervo):
         st.caption(f"ℹ️ A pasta do Acervo (`{diretorio_acervo}`) não existe: apostilas que citam DJEs fora do período ficarão como \"a verificar\".")
 
-    if not competencia_ok:
-        st.info("📅 Selecione a competência do DO no menu lateral para gerar a planilha.")
-    if st.button("▶️ Mapear e Gerar Excel", type="primary", disabled=not competencia_ok):
+    if not pronto:
+        st.info("📅 Informe a competência e o período do DO no menu lateral para gerar a planilha.")
+    if st.button("▶️ Mapear e Gerar Excel", type="primary", disabled=not pronto):
         with st.spinner("Analisando páginas do DJE..."):
             pasta = pasta_da_competencia(mes_competencia, ano_competencia)
             caminho_saida = os.path.join(pasta, nome_com_timestamp(planilha_base, mes_competencia, ano_competencia))
             arquivo_saida = os.path.relpath(caminho_saida, PASTA_RESULTADOS).replace(os.sep, "/")
-            df, df_detalhes, msg, erros = gerar_indice_excel(diretorio_integra, diretorio_acervo, caminho_saida)
+            df, df_detalhes, msg, erros = gerar_indice_excel(caminhos_periodo, [diretorio_integra, diretorio_acervo],
+                                                             caminho_saida)
         # O resultado fica guardado na sessão e a página é recarregada para o seletor do menu lateral
         # já aparecer com a planilha nova selecionada.
         st.session_state.resultado_indice = {"arquivo": arquivo_saida, "df": df, "detalhes": df_detalhes, "msg": msg, "erros": erros}
@@ -568,7 +627,8 @@ with tab2:
 
     if st.button("▶️ Separar PDFs"):
         with st.spinner("Extraindo e organizando páginas em novos arquivos..."):
-            sucesso, logs = separar_pdfs(caminho_planilha_ativa, diretorio_integra, diretorio_separados, sobrescrever)
+            sucesso, logs = separar_pdfs(caminho_planilha_ativa, diretorio_integra, diretorio_separados, sobrescrever,
+                                         diretorio_acervo)
             if sucesso:
                 problemas = [log for log in logs if log.startswith(("Erro", "Aviso"))]
                 if problemas:
@@ -600,14 +660,14 @@ with tab4:
     st.subheader("Consolidação de Portarias de Requisitados")
     st.write("Filtra e extrai o texto literal exclusivamente das portarias associadas a servidores requisitados (matrículas iniciadas com 5).")
 
-    if not competencia_ok:
-        st.info("📅 Selecione a competência do DO no menu lateral para gerar o TXT.")
-    if st.button("▶️ Extrair Portarias (TXT)", disabled=not competencia_ok):
+    if not pronto:
+        st.info("📅 Informe a competência e o período do DO no menu lateral para gerar o TXT.")
+    if st.button("▶️ Extrair Portarias (TXT)", disabled=not pronto):
         with st.spinner("Varrendo documentos e isolando atos de requisitados..."):
             arquivo_txt_saida = nome_com_timestamp(txt_base, mes_competencia, ano_competencia)
             caminho_txt_saida = os.path.join(pasta_da_competencia(mes_competencia, ano_competencia), arquivo_txt_saida)
 
-            total_portarias, msg, erros = extrair_texto_portarias(diretorio_integra, caminho_txt_saida)
+            total_portarias, msg, erros = extrair_texto_portarias(caminhos_periodo, caminho_txt_saida)
             if total_portarias > 0:
                 st.success(f"Processo concluído! {total_portarias} portarias foram compiladas no arquivo '{arquivo_txt_saida}'.")
 
@@ -632,22 +692,43 @@ with tab5:
         "Lista exonerações e dispensas de cargo/função (CAI, DAI, DAS) de servidores sem vínculo efetivo: "
         "exclusivamente comissionados (\"Comissionado\" ou matrícula 4000…) e requisitados (matrícula 5…). "
         "Técnicos, Analistas, Técnicos Judiciários e Oficiais de Justiça são estáveis e não entram. "
-        "Quem for renomeado no mesmo DJE ou em um DJE posterior da pasta dos PDFs na Íntegra não sai da folha, "
+        "Quem for renomeado no mesmo DJE ou em um DJE posterior do período não sai da folha, "
         "nem quem tiver estabilidade provisória mencionada no ato de exoneração."
     )
+    st.write(
+        "Gera também o relatório de **estabilidade provisória** da folha (matrícula, D.O., verificado em, OBS): "
+        "toda exoneração ou dispensa do período que menciona estabilidade provisória, de efetivos ou comissionados."
+    )
 
-    if not competencia_ok:
-        st.info("📅 Selecione a competência do DO no menu lateral para verificar as saídas da folha.")
-    if st.button("▶️ Verificar Saídas da Folha", disabled=not competencia_ok):
-        with st.spinner("Procurando exonerações e renomeações..."):
-            caminho_base = os.path.join(pasta_da_competencia(mes_competencia, ano_competencia),
-                                        nome_com_timestamp(saidas_base, mes_competencia, ano_competencia))
-            df, caminho_xlsx, caminho_txt, msg, erros = gerar_saidas_da_folha(diretorio_integra, caminho_base)
-        # Guardado na sessão para que os dois botões de download continuem disponíveis
-        st.session_state.resultado_saidas = {"df": df, "xlsx": caminho_xlsx, "txt": caminho_txt, "msg": msg, "erros": erros}
+    if not pronto:
+        st.info("📅 Informe a competência e o período do DO no menu lateral para verificar as saídas da folha.")
+    if st.button("▶️ Verificar Saídas da Folha e Estabilidade", disabled=not pronto):
+        with st.spinner("Procurando exonerações, renomeações e estabilidades provisórias..."):
+            pasta = pasta_da_competencia(mes_competencia, ano_competencia)
+            caminho_base = os.path.join(pasta, nome_com_timestamp(saidas_base, mes_competencia, ano_competencia))
+            df, caminho_xlsx, caminho_txt, msg, erros = gerar_saidas_da_folha(caminhos_periodo, caminho_base)
+            caminho_estab = os.path.join(pasta, nome_com_timestamp(estabilidade_base, mes_competencia, ano_competencia))
+            estabilidades, _ = gerar_estabilidade(caminhos_periodo, caminho_estab)
+        # Guardado na sessão para que os botões de download continuem disponíveis
+        st.session_state.resultado_saidas = {"df": df, "xlsx": caminho_xlsx, "txt": caminho_txt, "msg": msg,
+                                             "erros": erros, "estab": caminho_estab, "estabilidades": estabilidades}
 
     resultado = st.session_state.get('resultado_saidas')
     if resultado:
+        estabilidades = resultado["estabilidades"]
+        st.markdown(f"**Estabilidade provisória:** {len(estabilidades)} caso(s) no período.")
+        if estabilidades:
+            st.dataframe(pd.DataFrame([{
+                "MATRÍCULA": r["matricula"], "D.O.": formatar(r["data"]) if r["data"] else r["arquivo"],
+                "PÁGINA": r["pagina"], "SERVIDOR": r["servidor"], "OBS": r["obs"]} for r in estabilidades]),
+                width="stretch", hide_index=True)
+        if os.path.exists(resultado["estab"]):
+            with open(resultado["estab"], "rb") as f:
+                st.download_button("📥 Baixar Estabilidade Provisória (Excel)", data=f.read(),
+                                   file_name=os.path.basename(resultado["estab"]), on_click="ignore",
+                                   mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        st.divider()
+        st.markdown("**Saídas da folha**")
         df = resultado["df"]
         if df is not None:
             contagem = df["SITUAÇÃO"].value_counts()

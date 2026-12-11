@@ -25,3 +25,5 @@
 20260914ADMDJETJRJ_pg67 (LILIANA PAIVA CAMPINHO) NÃO CONTA -> não descrtiva. O mudança faz menção a uma tabela em 20260924ADMDJETJRJ_pag6.pdf e 20260928ADMDJETJRJ_pg30.pdf que apenas muda a matrícula funcional. Sem efeito financeiro direto.
 
 20261015ADMDJETJRJ_pg89 (DAISY MARIA VIANNA PERES) CONTA -> portaria de cargo/função. Dispensa da função gratificada S.CAI-1 (9º NUR). O ato não tem a linha de título "PORTARIA nº": começa no "id:" e só se identifica no fecho ("Esta Portaria entra em vigor..."). Mesmo assim é portaria e a página entra no índice.
+
+ESTABILIDADE PROVISÓRIA (relatório "D.O. ESTABILIDADE FOLHA <MÊS> <ANO>", colunas matrícula(s), D.O., verificado em, OBS): entra toda exoneração/dispensa que menciona estabilidade provisória, de efetivo ou comissionado. Folha de OUTUBRO 2026 (DJEs de 10/09 a 09/10): 32106 (17/09 p47), 31541 (29/09 p10), 26064 (05/10 p9), 25899 (08/10 p35). Páginas em estabilidade/.

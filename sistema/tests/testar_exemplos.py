@@ -46,6 +46,10 @@ PAGINAS_DENTRO = [(DO, "20261015ADMDJETJRJ_pg89.pdf", 1)]
 
 SAIRAM_DA_FOLHA = {"BEATRIZ CAVALCANTI SILVA", "RODRIGO PORTUGAL DE CARVALHO", "MARIANE CRISTINA COSTA GOMES"}
 
+# Relatório de estabilidade provisória da folha de OUTUBRO 2026 (modelo do usuário): matrícula -> data do DJE
+ESTABILIDADE = os.path.join(EXEMPLOS, "estabilidade")
+ESTABILIDADES_ESPERADAS = {"32106": "2026-09-17", "31541": "2026-09-29", "26064": "2026-10-05", "25899": "2026-10-08"}
+
 
 def main():
     ocr = a.ocr_disponivel()
@@ -79,6 +83,12 @@ def main():
     ok = sairam == SAIRAM_DA_FOLHA
     falhas += not ok
     print(f"{'OK  ' if ok else 'FALHA'} Saídas da folha (acervo): {sorted(sairam)}")
+
+    registros, _ = a.analisar_estabilidade(ESTABILIDADE)
+    obtidas = {r["matricula"]: str(r["data"]) for r in registros if not r["obs"]}
+    ok = obtidas == ESTABILIDADES_ESPERADAS and len(registros) == len(ESTABILIDADES_ESPERADAS)
+    falhas += not ok
+    print(f"{'OK  ' if ok else 'FALHA'} Estabilidade provisória (folha de outubro): {sorted(obtidas)}")
 
     print(f"\n{'Tudo certo.' if not falhas else f'{falhas} falha(s).'}")
     return 1 if falhas else 0
